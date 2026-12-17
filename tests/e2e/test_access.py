@@ -1,4 +1,5 @@
-﻿import json
+﻿
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -8,6 +9,8 @@ import pytest
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
 from django.urls import reverse
+
+from catalog.models import Author, Genre, Language
 
 
 User = get_user_model()
@@ -40,7 +43,52 @@ def librarian(transactional_db):
     return user
 
 
-def run_browser(live_server, scenario, target_path, username=None):
+@pytest.fixture
+def book_crud_user(transactional_db):
+    user = User.objects.create_user(
+        username="e2e_book_admin",
+        password=MEMBER_PASSWORD,
+        is_staff=True,
+    )
+
+    permissions = Permission.objects.filter(
+        content_type__app_label="catalog",
+        codename__in=[
+            "add_book",
+            "change_book",
+            "delete_book",
+        ],
+    )
+
+    assert permissions.count() == 3
+    user.user_permissions.add(*permissions)
+
+    author = Author.objects.create(
+        first_name="E2E",
+        last_name="Author",
+    )
+    genre = Genre.objects.create(
+        name="E2E CRUD Genre",
+    )
+    language = Language.objects.create(
+        name="E2E CRUD Language",
+    )
+
+    return {
+        "username": "e2e_book_admin",
+        "author_id": author.pk,
+        "genre_id": genre.pk,
+        "language_id": language.pk,
+    }
+
+
+def run_browser(
+    live_server,
+    scenario,
+    target_path,
+    username=None,
+    extra_args=None,
+):
     command = [
         sys.executable,
         str(BROWSER_RUNNER),
@@ -53,11 +101,14 @@ def run_browser(live_server, scenario, target_path, username=None):
         "--password", MEMBER_PASSWORD if username else "",
     ]
 
+    if extra_args:
+        command.extend(extra_args)
+
     completed = subprocess.run(
         command,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=120,
     )
 
     assert completed.returncode == 0, (
@@ -141,3 +192,24 @@ def test_librarian_with_permission_can_open_all_borrowed(
 
     assert result["status"] == 200
     assert result["h1"] == "All Borrowed Books"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_staff_user_can_complete_book_crud_workflow(
+    live_server, book_crud_user
+):
+    result = run_browser(
+        live_server,
+        "book_crud",
+        reverse("book-create"),
+        username=book_crud_user["username"],
+        extra_args=[
+            "--author-id", str(book_crud_user["author_id"]),
+            "--genre-id", str(book_crud_user["genre_id"]),
+            "--language-id", str(book_crud_user["language_id"]),
+        ],
+    )
+
+    assert result["created"] is True
+    assert result["updated"] is True
+    assert result["deleted"] is True
