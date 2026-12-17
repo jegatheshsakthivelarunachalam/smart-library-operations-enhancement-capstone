@@ -1,4 +1,3 @@
-
 name: Django CI
 
 on:
@@ -94,6 +93,37 @@ jobs:
           echo "duration=$duration" >> "$GITHUB_OUTPUT"
           exit 0
 
+      - name: Collect static files
+        id: collectstatic
+        if: always()
+        run: |
+          set +e
+          status="NOT_EXECUTED"
+          exit_code="null"
+          duration=0
+
+          if [[ "${{ steps.deps.outputs.status }}" == "PASS" ]]; then
+            start=$(date +%s)
+            python manage.py collectstatic --noinput > artifacts/collectstatic.log 2>&1
+            ec=$?
+            end=$(date +%s)
+            duration=$((end - start))
+            exit_code=$ec
+
+            if [[ $ec -eq 0 ]]; then
+              status="PASS"
+            else
+              status="FAIL"
+            fi
+          else
+            echo "NOT EXECUTED: dependency installation did not pass." > artifacts/collectstatic.log
+          fi
+
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          echo "exit_code=$exit_code" >> "$GITHUB_OUTPUT"
+          echo "duration=$duration" >> "$GITHUB_OUTPUT"
+          exit 0
+
       - name: Django test suite
         id: django_tests
         if: always()
@@ -103,7 +133,8 @@ jobs:
           exit_code="null"
           duration=0
 
-          if [[ "${{ steps.deps.outputs.status }}" == "PASS" ]]; then
+          if [[ "${{ steps.deps.outputs.status }}" == "PASS" &&
+                "${{ steps.collectstatic.outputs.status }}" == "PASS" ]]; then
             start=$(date +%s)
             python manage.py test > artifacts/django-test.log 2>&1
             ec=$?
@@ -117,7 +148,7 @@ jobs:
               status="FAIL"
             fi
           else
-            echo "NOT EXECUTED: dependency installation did not pass." > artifacts/django-test.log
+            echo "NOT EXECUTED: dependency installation or static collection did not pass." > artifacts/django-test.log
           fi
 
           echo "status=$status" >> "$GITHUB_OUTPUT"
@@ -139,15 +170,21 @@ jobs:
           check_exit="${{ steps.django_check.outputs.exit_code }}"
           check_duration="${{ steps.django_check.outputs.duration }}"
 
+          static_status="${{ steps.collectstatic.outputs.status }}"
+          static_exit="${{ steps.collectstatic.outputs.exit_code }}"
+          static_duration="${{ steps.collectstatic.outputs.duration }}"
+
           test_status="${{ steps.django_tests.outputs.status }}"
           test_exit="${{ steps.django_tests.outputs.exit_code }}"
           test_duration="${{ steps.django_tests.outputs.duration }}"
 
           checkout_status="${{ steps.checkout.outcome }}"
           setup_status="${{ steps.setup.outcome }}"
+
           overall="PASS"
           if [[ "$checkout_status" != "success" || "$setup_status" != "success" || "$deps_status" != "PASS" ||
-                "$check_status" != "PASS" || "$test_status" != "PASS" ]]; then
+                "$check_status" != "PASS" || "$static_status" != "PASS" ||
+                "$test_status" != "PASS" ]]; then
             overall="FAIL"
           fi
 
@@ -165,6 +202,11 @@ jobs:
               "exit_code": %s,
               "duration_seconds": %s
             },
+            "collectstatic": {
+              "status": "%s",
+              "exit_code": %s,
+              "duration_seconds": %s
+            },
             "django_tests": {
               "status": "%s",
               "exit_code": %s,
@@ -176,6 +218,7 @@ jobs:
             "${{ steps.setup.outcome }}" \
             "$deps_status" "$deps_exit" "$deps_duration" \
             "$check_status" "$check_exit" "$check_duration" \
+            "$static_status" "$static_exit" "$static_duration" \
             "$test_status" "$test_exit" "$test_duration" \
             "$overall" > artifacts/ci-metrics.json 2> artifacts/ci-metrics-generation.log
 
@@ -207,6 +250,7 @@ jobs:
           required_files=(
             artifacts/pip-install.log
             artifacts/django-check.log
+            artifacts/collectstatic.log
             artifacts/django-test.log
             artifacts/ci-metrics.json
             artifacts/ci-metrics-generation.log
@@ -224,6 +268,7 @@ jobs:
           [[ "${{ steps.setup.outcome }}" == "success" ]]
           [[ "${{ steps.deps.outputs.status }}" == "PASS" ]]
           [[ "${{ steps.django_check.outputs.status }}" == "PASS" ]]
+          [[ "${{ steps.collectstatic.outputs.status }}" == "PASS" ]]
           [[ "${{ steps.django_tests.outputs.status }}" == "PASS" ]]
           [[ "${{ steps.metrics.outputs.status }}" == "PASS" ]]
 
